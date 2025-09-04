@@ -1,0 +1,744 @@
+{
+  "categories": {
+    "LATENCY_WAIVER": {
+      "description": "Exemptions or waivers for delays, response time violations, or latency threshold breaches",
+      "keywords": [
+        "latency",
+        "waiver",
+        "exemption",
+        "delay",
+        "response",
+        "threshold",
+        "tolerance",
+        "exception",
+        "relief",
+        "timing",
+        "millisecond",
+        "ms",
+        "response time",
+        "performance delay",
+        "delay tolerance"
+      ],
+      "primary_keywords": [
+        "latency waiver",
+        "latency exemption",
+        "delay exemption",
+        "response time waiver",
+        "latency threshold waiver",
+        "delay tolerance",
+        "latency exception",
+        "response time exception",
+        "latency relief",
+        "delay relief",
+        "performance delay waiver",
+        "timing waiver"
+      ],
+      "and_keywords": [
+        "hours",
+        "milliseconds",
+        "response",
+        "performance",
+        "threshold",
+        "ms",
+        "seconds"
+      ],
+      "boost_factor": 1.3,
+      "patterns": [
+        "(?i)(latency\\s+waiver|latency\\s+exemption)",
+        "(?i)(delay\\s+exemption|response\\s+time\\s+waiver)",
+        "(?i)(latency\\s+threshold\\s+waiver|delay\\s+tolerance)",
+        "(?i)(latency\\s+exception|response\\s+time\\s+exception)",
+        "(?i)(latency\\s+relief|delay\\s+relief)",
+        "(?i)(performance\\s+delay\\s+waiver|timing\\s+waiver)",
+        "(?i)(waive.*latency|exempt.*delay|excuse.*response\\s+time)"
+      ],
+      "entities": [
+        "TIME",
+        "DURATION",
+        "EXEMPTION"
+      ],
+      "dep_patterns": [
+        "nsubj:waiver",
+        "dobj:latency",
+        "compound:delay"
+      ],
+      "ontology_concepts": [
+        "LatencyWaiver",
+        "DelayExemption",
+        "ResponseTimeRelief"
+      ],
+      "rst_relations": [
+        "exception",
+        "concession",
+        "exemption"
+      ]
+    },
+    "FORCE_MAJEURE_WAIVER": {
+      "description": "Waivers or exclusions related to force majeure events, acts of God, or unforeseen circumstances",
+      "keywords": [
+        "force majeure",
+        "waiver",
+        "exemption",
+        "exception",
+        "god",
+        "disaster",
+        "relief",
+        "override",
+        "exclusion",
+        "unforeseen",
+        "act of god",
+        "natural disaster",
+        "circumstances",
+        "beyond control"
+      ],
+      "primary_keywords": [
+        "force majeure waiver",
+        "force majeure exemption",
+        "force majeure exception",
+        "act of god waiver",
+        "natural disaster waiver",
+        "force majeure relief",
+        "force majeure override",
+        "force majeure exclusion",
+        "unforeseen circumstances waiver",
+        "force majeure"
+      ],
+      "and_keywords": [
+        "hours",
+        "liability",
+        "obligations",
+        "performance",
+        "excused",
+        "exempt",
+        "time"
+      ],
+      "boost_factor": 1.25,
+      "patterns": [
+        "(?i)(force\\s+majeure\\s+waiver|force\\s+majeure\\s+exemption)",
+        "(?i)(force\\s+majeure\\s+exception|act\\s+of\\s+god\\s+waiver)",
+        "(?i)(natural\\s+disaster\\s+waiver|force\\s+majeure\\s+relief)",
+        "(?i)(force\\s+majeure\\s+override|force\\s+majeure\\s+exclusion)",
+        "(?i)(unforeseen\\s+circumstances\\s+waiver)",
+        "(?i)(waive.*force\\s+majeure|exclude.*act\\s+of\\s+god)",
+        "(?i)(not\\s+apply.*force\\s+majeure|override.*unforeseen)"
+      ],
+      "entities": [
+        "EVENT",
+        "EXEMPTION",
+        "DISASTER"
+      ],
+      "dep_patterns": [
+        "nsubj:waiver",
+        "compound:force",
+        "amod:unforeseen"
+      ],
+      "ontology_concepts": [
+        "ForceMajeureWaiver",
+        "ActOfGodExemption",
+        "UnforeseenCircumstanceOverride"
+      ],
+      "rst_relations": [
+        "exception",
+        "override",
+        "exclusion"
+      ]
+    },
+    "OFFNET_DEPLOYMENT_SLA_PENALTIES": {
+      "description": "Penalties for delays or violations in off-network service deployments",
+      "keywords": [
+        "off-net",
+        "offnet",
+        "off net",
+        "off-network",
+        "off network",
+        "third party network",
+        "partner network",
+        "non-core network",
+        "leased circuit",
+        "third-party service",
+        "penalty",
+        "sla",
+        "deployment",
+        "violation",
+        "breach",
+        "penalties",
+        "delay"
+      ],
+      "primary_keywords": [
+        "off-net sla penalty",
+        "off-net penalty",
+        "off-net deployment penalty",
+        "off-net service penalty",
+        "off-net violation penalty",
+        "off-net breach penalty",
+        "off net sla penalty",
+        "off net penalty",
+        "off network penalty",
+        "penalties for off-net delivery",
+        "off-net service breach",
+        "failure of third party network",
+        "delay in off-net provisioning",
+        "off-net circuit penalty",
+        "credit for off-net delay",
+        "off-net service level violation",
+        "off-net installation delay penalty",
+        "third-party SLA penalty"
+      ],
+      "and_keywords": [
+        "deployment",
+        "installation",
+        "provisioning",
+        "delay",
+        "timeline",
+        "schedule",
+        "delivery"
+      ],
+      "boost_factor": 1.4,
+      "patterns": [
+        "(?i)(off-net|off\\s+net|off-network|off\\s+network)",
+        "(?i)(third[\\s-]party\\s+network|partner\\s+network)",
+        "(?i)(off-net.*sla.*penalty|off-net.*penalty)",
+        "(?i)(penalty.*off-net|sla.*off-net)",
+        "(?i)(off-net.*deployment|off-net.*delay)",
+        "(?i)(off-net.*breach|off-net.*violation)",
+        "(?i)(leased\\s+circuit.*penalty|third-party.*sla)"
+      ],
+      "entities": [
+        "NETWORK_TYPE",
+        "PENALTY",
+        "SLA"
+      ],
+      "dep_patterns": [
+        "compound:off-net",
+        "nsubj:penalty",
+        "dobj:sla"
+      ],
+      "ontology_concepts": [
+        "OffNetPenalty",
+        "ThirdPartyNetworkSLA",
+        "OffNetDeploymentBreach"
+      ],
+      "rst_relations": [
+        "penalty",
+        "violation",
+        "consequence"
+      ]
+    },
+    "ONNET_DEPLOYMENT_SLA_PENALTIES": {
+      "description": "Penalties for delays or violations in on-network service deployments",
+      "keywords": [
+        "on-net",
+        "onnet",
+        "on net",
+        "on-network",
+        "on network",
+        "core network",
+        "provider network",
+        "own network",
+        "direct network",
+        "in-house network",
+        "penalty",
+        "sla",
+        "deployment",
+        "violation",
+        "breach",
+        "penalties",
+        "delay",
+        "service"
+      ],
+      "primary_keywords": [
+        "on-net sla penalty",
+        "on-net penalty",
+        "on-net deployment penalty",
+        "on-net service penalty",
+        "on-net violation penalty",
+        "on-net breach penalty",
+        "on net sla penalty",
+        "on net penalty",
+        "on network penalty",
+        "penalties for on-net delivery",
+        "on-net service breach",
+        "failure within provider network",
+        "on-net provisioning delay",
+        "on-net circuit penalty",
+        "credit for on-net delay",
+        "on-net service level violation",
+        "on-net installation delay penalty",
+        "on-net SLA compensation"
+      ],
+      "and_keywords": [
+        "deployment",
+        "installation",
+        "provisioning",
+        "delay",
+        "timeline",
+        "schedule",
+        "delivery"
+      ],
+      "boost_factor": 1.4,
+      "patterns": [
+        "(?i)(on-net|on\\s+net|on-network|on\\s+network)",
+        "(?i)(core\\s+network|provider\\s+network|own\\s+network)",
+        "(?i)(on-net.*sla.*penalty|on-net.*penalty)",
+        "(?i)(penalty.*on-net|sla.*on-net)",
+        "(?i)(on-net.*deployment|on-net.*delay)",
+        "(?i)(on-net.*breach|on-net.*violation)",
+        "(?i)(direct\\s+network.*penalty|in-house.*sla)"
+      ],
+      "entities": [
+        "NETWORK_TYPE",
+        "PENALTY",
+        "SLA"
+      ],
+      "dep_patterns": [
+        "compound:on-net",
+        "nsubj:penalty",
+        "dobj:sla"
+      ],
+      "ontology_concepts": [
+        "OnNetPenalty",
+        "CoreNetworkSLA",
+        "OnNetDeploymentBreach"
+      ],
+      "rst_relations": [
+        "penalty",
+        "violation",
+        "consequence"
+      ]
+    },
+    "DEPLOYMENT_SLA_PENALTIES": {
+      "description": "General penalties for deployment, installation, or provisioning delays",
+      "keywords": [
+        "deployment",
+        "penalty",
+        "sla",
+        "installation",
+        "setup",
+        "provisioning",
+        "delay",
+        "service",
+        "implementation",
+        "rollout",
+        "penalties",
+        "breach",
+        "violation",
+        "deadline"
+      ],
+      "primary_keywords": [
+        "deployment sla penalty",
+        "deployment penalty",
+        "installation penalty",
+        "setup penalty",
+        "provisioning penalty",
+        "deployment delay penalty",
+        "service deployment penalty",
+        "implementation penalty",
+        "rollout penalty"
+      ],
+      "and_keywords": [
+        "timeline",
+        "schedule",
+        "deadline",
+        "completion",
+        "delivery",
+        "time",
+        "days"
+      ],
+      "boost_factor": 1.3,
+      "patterns": [
+        "(?i)(deployment\\s+sla\\s+penalty|deployment\\s+penalty)",
+        "(?i)(installation\\s+penalty|setup\\s+penalty)",
+        "(?i)(provisioning\\s+penalty|deployment\\s+delay\\s+penalty)",
+        "(?i)(service\\s+deployment\\s+penalty|implementation\\s+penalty)",
+        "(?i)(rollout\\s+penalty|sla.*deployment)",
+        "(?i)(penalty.*deployment|breach.*installation)",
+        "(?i)(delay.*provisioning.*penalty|miss.*deployment.*deadline)"
+      ],
+      "entities": [
+        "DEPLOYMENT_TYPE",
+        "PENALTY",
+        "DEADLINE"
+      ],
+      "dep_patterns": [
+        "nsubj:deployment",
+        "dobj:penalty",
+        "compound:sla"
+      ],
+      "ontology_concepts": [
+        "DeploymentPenalty",
+        "InstallationSLA",
+        "ProvisioningBreach"
+      ],
+      "rst_relations": [
+        "penalty",
+        "deadline",
+        "consequence"
+      ]
+    },
+    "PERFORMANCE_PENALTIES": {
+      "description": "Penalties for performance issues, KPI violations, or quality benchmarks",
+      "keywords": [
+        "performance",
+        "penalty",
+        "violation",
+        "breach",
+        "kpi",
+        "service level",
+        "quality",
+        "uptime",
+        "availability",
+        "non-compliance",
+        "benchmark",
+        "metric",
+        "standard"
+      ],
+      "primary_keywords": [
+        "performance penalty",
+        "performance violation",
+        "performance breach",
+        "kpi penalty",
+        "service level penalty",
+        "quality penalty",
+        "uptime penalty",
+        "availability penalty",
+        "performance non-compliance",
+        "benchmark penalty"
+      ],
+      "and_keywords": [
+        "metrics",
+        "standards",
+        "benchmarks",
+        "measurement",
+        "compliance",
+        "quality",
+        "level"
+      ],
+      "boost_factor": 1.35,
+      "patterns": [
+        "(?i)(performance\\s+penalty|performance\\s+violation)",
+        "(?i)(performance\\s+breach|kpi\\s+penalty)",
+        "(?i)(service\\s+level\\s+penalty|quality\\s+penalty)",
+        "(?i)(uptime\\s+penalty|availability\\s+penalty)",
+        "(?i)(performance\\s+non-compliance|benchmark\\s+penalty)",
+        "(?i)(penalty.*performance|breach.*kpi)",
+        "(?i)(fail.*meet.*performance|below.*quality.*standard)"
+      ],
+      "entities": [
+        "METRIC",
+        "PENALTY",
+        "BENCHMARK"
+      ],
+      "dep_patterns": [
+        "nsubj:performance",
+        "dobj:penalty",
+        "compound:kpi"
+      ],
+      "ontology_concepts": [
+        "PerformancePenalty",
+        "KPIViolation",
+        "QualityBreach"
+      ],
+      "rst_relations": [
+        "penalty",
+        "violation",
+        "measurement"
+      ]
+    },
+    "UNCLASSIFIED": {
+      "description": "General contract language that doesn't fit specific penalty or waiver categories",
+      "keywords": [
+        "shall",
+        "may",
+        "agreement",
+        "party",
+        "provision",
+        "section",
+        "herein",
+        "whereas",
+        "thereof",
+        "contract",
+        "terms"
+      ],
+      "primary_keywords": [
+        "entire agreement",
+        "miscellaneous provisions",
+        "general terms",
+        "standard provisions",
+        "parties agree",
+        "shall be"
+      ],
+      "and_keywords": [
+        "general",
+        "standard",
+        "miscellaneous",
+        "entire"
+      ],
+      "boost_factor": 0.8,
+      "patterns": [
+        "(?i)(entire\\s+agreement|miscellaneous\\s+provisions)",
+        "(?i)(general\\s+terms|standard\\s+provisions)",
+        "(?i)(parties\\s+agree|shall\\s+be)"
+      ],
+      "entities": [
+        "PARTY",
+        "DOCUMENT",
+        "GENERAL"
+      ],
+      "dep_patterns": [
+        "nsubj:party",
+        "dobj:agreement",
+        "aux:shall"
+      ],
+      "ontology_concepts": [
+        "GeneralProvision",
+        "StandardTerm",
+        "ContractLanguage"
+      ],
+      "rst_relations": [
+        "elaboration",
+        "restatement",
+        "background"
+      ]
+    }
+  },
+  "method_weights": {
+    "regex": 0.10,
+    "keyword_fuzzy": 0.10,
+    "embedding": 0.15,
+    "legal_bert": 0.20,
+    "ner": 0.15,
+    "dep_parsing": 0.10,
+    "ontology": 0.10,
+    "rst": 0.10
+  },
+  "enhanced_features": {
+    "and_condition_scoring": true,
+    "default_highlighting": "ALL",
+    "confidence_thresholds": {
+      "enhanced_keyword": 0.95,
+      "enhanced_fuzzy": 0.85,
+      "fallback_methods": 0.75
+    },
+    "and_condition_bonuses": {
+      "keyword_bonus": 0.10,
+      "fuzzy_bonus": 0.08
+    }
+  },
+  "thresholds": {
+    "min_confidence": 0.1,
+    "fuzzy_threshold": 0.65,
+    "keyword_weight_decay": 0.05,
+    "pattern_weight": 0.3,
+    "context_weight": 0.2,
+    "confidence_cap": 0.98,
+    "confidence_boost": 1.2,
+    "weighted_average_threshold": 0.75
+  },
+  "models": {
+    "spacy_model": "en_core_web_sm",
+    "chroma_db_path": "./chroma_db",
+    "embedding_model": "all-MiniLM-L6-v2",
+    "legal_bert_model": "nlpaueb/legal-bert-base-uncased",
+    "bert_fallback_model": "bert-base-uncased",
+    "max_token_length": 512
+  },
+  "chroma_collection_name": "legal_categories_enhanced",
+  "embedding_n_results": 3,
+  "content_preview_length": 100,
+  "bert_context_terms": {
+    "LATENCY_WAIVER": [
+      "exempt",
+      "excuse",
+      "waive",
+      "relief",
+      "hours",
+      "milliseconds"
+    ],
+    "FORCE_MAJEURE_WAIVER": [
+      "override",
+      "exclude",
+      "not apply",
+      "waive",
+      "liability",
+      "hours"
+    ],
+    "OFFNET_DEPLOYMENT_SLA_PENALTIES": [
+      "third party",
+      "leased",
+      "partner",
+      "external",
+      "deployment"
+    ],
+    "ONNET_DEPLOYMENT_SLA_PENALTIES": [
+      "core",
+      "direct",
+      "own",
+      "internal",
+      "deployment"
+    ],
+    "DEPLOYMENT_SLA_PENALTIES": [
+      "install",
+      "setup",
+      "rollout",
+      "implement",
+      "timeline"
+    ],
+    "PERFORMANCE_PENALTIES": [
+      "metric",
+      "standard",
+      "benchmark",
+      "quality",
+      "compliance"
+    ],
+    "UNCLASSIFIED": [
+      "herein",
+      "agreement",
+      "parties",
+      "whereas",
+      "general"
+    ]
+  },
+  "ner_entity_mappings": {
+    "NETWORK_TYPE": [
+      "off-net",
+      "on-net",
+      "third party"
+    ],
+    "PENALTY": [
+      "penalty",
+      "penalties",
+      "fine"
+    ],
+    "SLA": [
+      "sla",
+      "service level",
+      "agreement"
+    ],
+    "TIME": [
+      "hours",
+      "days",
+      "milliseconds",
+      "seconds"
+    ]
+  },
+  "ontology_hierarchy": {
+    "ContractWaiver": [
+      "LatencyWaiver",
+      "ForceMajeureWaiver",
+      "DelayExemption"
+    ],
+    "LatencyWaiver": [
+      "DelayExemption",
+      "ResponseTimeRelief"
+    ],
+    "ForceMajeureWaiver": [
+      "ActOfGodExemption",
+      "UnforeseenCircumstanceOverride"
+    ],
+    "SLAPenalty": [
+      "DeploymentPenalty",
+      "PerformancePenalty",
+      "NetworkPenalty"
+    ],
+    "NetworkPenalty": [
+      "OffNetPenalty",
+      "OnNetPenalty"
+    ],
+    "OffNetPenalty": [
+      "ThirdPartyNetworkSLA",
+      "OffNetDeploymentBreach"
+    ],
+    "OnNetPenalty": [
+      "CoreNetworkSLA",
+      "OnNetDeploymentBreach"
+    ],
+    "DeploymentPenalty": [
+      "InstallationSLA",
+      "ProvisioningBreach"
+    ],
+    "PerformancePenalty": [
+      "KPIViolation",
+      "QualityBreach"
+    ],
+    "GeneralContract": [
+      "GeneralProvision",
+      "StandardTerm",
+      "ContractLanguage"
+    ]
+  },
+  "ontology_weights": {
+    "direct": 1.0,
+    "parent": 0.5
+  },
+  "rst_markers": {
+    "condition": [
+      "if",
+      "unless",
+      "provided that",
+      "in the event"
+    ],
+    "elaboration": [
+      "specifically",
+      "namely",
+      "including",
+      "such as"
+    ],
+    "exception": [
+      "except",
+      "excluding",
+      "other than",
+      "notwithstanding"
+    ],
+    "temporal": [
+      "after",
+      "before",
+      "upon",
+      "during",
+      "within"
+    ],
+    "purpose": [
+      "for",
+      "in order to",
+      "so that",
+      "to"
+    ],
+    "concession": [
+      "although",
+      "even though",
+      "despite",
+      "however"
+    ],
+    "penalty": [
+      "penalty",
+      "fine",
+      "charge",
+      "damages"
+    ],
+    "violation": [
+      "breach",
+      "violate",
+      "fail",
+      "default"
+    ],
+    "exemption": [
+      "waive",
+      "exempt",
+      "excuse",
+      "relief"
+    ],
+    "override": [
+      "override",
+      "supersede",
+      "prevail",
+      "notwithstanding"
+    ]
+  },
+  "voting": {
+    "default_method_weight": 0.125,
+    "agreement_thresholds": {
+      "unanimous": 1,
+      "strong": 3,
+      "moderate": 5
+    }
+  }
+}

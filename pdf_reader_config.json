@@ -1,0 +1,11 @@
+{
+  "skip_images": true,
+  "log_images": true,
+  "extract_tables": true,
+  "table_extraction_strategy": "structured",
+  "exclude_table_regions": true,
+  "caption_patterns": [
+    "^Figure\\s+\\d+",
+    "^Table\\s+\\d+"
+  ]
+}

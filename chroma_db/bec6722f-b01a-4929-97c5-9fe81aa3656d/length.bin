@@ -1,0 +1,511 @@
+c_update_slice(extended_attention_mask, decoder_attention_mask, (0, 0))
+        else:
+            position_ids = jnp.broadcast_to(jnp.arange(seq_length, dtype="i4")[None, :], (batch_size, seq_length))
+
+        return {
+            "past_key_values": past_key_values,
+            "encoder_outputs": encoder_outputs,
+            "encoder_attention_mask": attention_mask,
+            "decoder_attention_mask": extended_attention_mask,
+            "decoder_position_ids": position_ids,
+        }
+
+    def update_inputs_for_generation(self, model_outputs, model_kwargs):
+        model_kwargs["past_key_values"] = model_outputs.past_key_values
+        model_kwargs["decoder_position_ids"] = model_kwargs["decoder_position_ids"][:, -1:] + 1
+        return model_kwargs
+
+
+FLAX_WHISPER_CONDITIONAL_GENERATION_DOCSTRING = r"""
+    Returns:
+
+    Transcription example:
+
+    ```python
+    >>> from transformers import WhisperProcessor, FlaxWhisperForConditionalGeneration
+    >>> from datasets import load_dataset
+
+    >>> processor = WhisperProcessor.from_pretrained("openai/whisper-tiny.en")
+    >>> model = FlaxWhisperForConditionalGeneration.from_pretrained("openai/whisper-tiny.en", from_pt=True)
+    >>> ds = load_dataset("hf-internal-testing/librispeech_asr_dummy", "clean", split="validation")
+    >>> inputs = processor(ds[0]["audio"]["array"], return_tensors="np")
+    >>> input_features = inputs.input_features
+    >>> generated_ids = model.generate(input_ids=input_features)
+    >>> transcription = processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
+    >>> transcription
+    ' Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.'
+    ```
+"""
+
+overwrite_call_docstring(
+    FlaxWhisperForConditionalGeneration, WHISPER_INPUTS_DOCSTRING + FLAX_WHISPER_CONDITIONAL_GENERATION_DOCSTRING
+)
+append_replace_return_docstrings(
+    FlaxWhisperForConditionalGeneration, output_type=FlaxSeq2SeqLMOutput, config_class=_CONFIG_FOR_DOC
+)
+
+
+class FlaxWhisperForAudioClassificationModule(nn.Module):
+    config: WhisperConfig
+    dtype: jnp.dtype = jnp.float32
+    gradient_checkpointing: bool = False
+
+    def setup(self) -> None:
+        self.encoder = FlaxWhisperEncoder(
+            config=self.config, dtype=self.dtype, gradient_checkpointing=self.gradient_checkpointing
+        )
+        self.config.is_encoder_decoder = False
+        num_layers = self.config.num_hidden_layers + 1
+        if self.config.use_weighted_layer_sum:
+            self.layer_weights = jnp.repeat(1 / num_layers, num_layers)
+        self.projector = nn.Dense(self.config.classifier_proj_size, dtype=self.dtype)
+        self.classifier = nn.Dense(self.config.num_labels, dtype=self.dtype)
+
+    def __call__(
+        self,
+        input_features,
+        encoder_outputs=None,
+        output_attentions=None,
+        output_hidden_states: bool = True,
+        return_dict: bool = True,
+    ):
+        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
+        output_hidden_states = (
+            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
+        )
+        return_dict = return_dict if return_dict is not None else self.config.use_return_dict
+
+        if encoder_outputs is None:
+            encoder_outputs = self.encoder(
+                input_features,
+                output_attentions=output_attentions,
+                output_hidden_states=output_hidden_states,
+                return_dict=return_dict,
+            )
+
+        if self.config.use_weighted_layer_sum:
+            hidden_states = jnp.stack(encoder_outputs, axis=1)
+            norm_weights = jax.nn.softmax(self.layer_weights, axis=-1)
+            hidden_states = jnp.sum(hidden_states * jnp.reshape(norm_weights, [-1, 1, 1]), axis=1)
+        else:
+            hidden_states = encoder_outputs[0]
+
+        hidden_states = self.projector(hidden_states)
+        pooled_output = jnp.mean(hidden_states, axis=1)
+
+        logits = self.classifier(pooled_output)
+
+        if not return_dict:
+            return (logits,) + encoder_outputs[1:]
+
+        return FlaxSequenceClassifierOutput(
+            logits=logits,
+            hidden_states=encoder_outputs.hidden_states,
+            attentions=encoder_outputs.attentions,
+        )
+
+
+@add_start_docstrings("The Whisper Model with an audio classification head on top.", WHISPER_START_DOCSTRING)
+class FlaxWhisperForAudioClassification(FlaxWhisperPreTrainedModel):
+    module_class = FlaxWhisperForAudioClassificationModule
+    dtype: jnp.dtype = jnp.float32
+
+    def init_weights(self, rng: jax.random.PRNGKey, input_shape: Tuple, params: FrozenDict = None) -> FrozenDict:
+        # init input tensors
+        input_features = jnp.zeros(input_shape, dtype="f4")
+        input_features = input_features.at[(..., -1)].set(self.config.eos_token_id)
+
+        params_rng, dropout_rng = jax.random.split(rng)
+        rngs = {"params": params_rng, "dropout": dropout_rng}
+
+        random_params = self.module.init(
+            rngs,
+            input_features=input_features,
+        )["params"]
+
+        if params is not None:
+            random_params = flatten_dict(unfreeze(random_params))
+            params = flatten_dict(unfreeze(params))
+            for missing_key in self._missing_keys:
+                params[missing_key] = random_params[missing_key]
+            self._missing_keys = set()
+            return freeze(unflatten_dict(params))
+        else:
+            return random_params
+
+    @add_start_docstrings_to_model_forward(WHISPER_INPUTS_DOCSTRING)
+    def __call__(
+        self,
+        input_features: jnp.ndarray,
+        attention_mask: Optional[jnp.ndarray] = None,
+        output_attentions: Optional[bool] = None,
+        output_hidden_states: Optional[bool] = None,
+        return_dict: Optional[bool] = None,
+        train: bool = False,
+        params: Optional[dict] = None,
+        dropout_rng: PRNGKey = None,
+        **kwargs,
+    ):
+        output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
+        output_hidden_states = (
+            output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
+        )
+        return_dict = return_dict if return_dict is not None else self.config.return_dict
+
+        # Handle any PRNG if needed
+        rngs = {}
+        if dropout_rng is not None:
+            rngs["dropout"] = dropout_rng
+
+        return self.module.apply(
+            {"params": params or self.params},
+            input_features=jnp.array(input_features, dtype="f4"),
+            output_attentions=output_attentions,
+            output_hidden_states=output_hidden_states,
+            return_dict=return_dict,
+            rngs=rngs,
+        )
+
+
+FLAX_WHISPER_AUDIO_CLASSIFICATION_DOCSTRING = r"""
+    Returns:
+
+    Transcription example:
+
+    ```python
+    >>> import jax.numpy as jnp
+    >>> from transformers import AutoFeatureExtractor, FlaxWhisperForAudioClassification
+    >>> from datasets import load_dataset
+
+    >>> feature_extractor = AutoFeatureExtractor.from_pretrained("sanchit-gandhi/whisper-medium-fleurs-lang-id")
+    >>> model = FlaxWhisperForAudioClassification.from_pretrained(
+    ...     "sanchit-gandhi/whisper-medium-fleurs-lang-id", from_pt=True
+    ... )
+    >>> ds = load_dataset("google/fleurs", "all", split="validation", streaming=True, trust_remote_code=True)
+
+    >>> sample = next(iter(ds))
+
+    >>> inputs = feature_extractor(
+    ...     sample["audio"]["array"], sampling_rate=sample["audio"]["sampling_rate"], return_tensors="np"
+    ... )
+    >>> input_features = inputs.input_features
+
+    >>> logits = model(input_features).logits
+
+    >>> predicted_class_ids = jnp.argmax(logits).item()
+    >>> predicted_label = model.config.id2label[predicted_class_ids]
+    >>> predicted_label
+    'af_za'
+    ```
+"""
+
+overwrite_call_docstring(
+    FlaxWhisperForAudioClassification, WHISPER_INPUTS_DOCSTRING + FLAX_WHISPER_AUDIO_CLASSIFICATION_DOCSTRING
+)
+append_replace_return_docstrings(
+    FlaxWhisperForAudioClassification, output_type=FlaxSequenceClassifierOutput, config_class=_CONFIG_FOR_DOC
+)
+
+
+__all__ = [
+    "FlaxWhisperForConditionalGeneration",
+    "FlaxWhisperModel",
+    "FlaxWhisperPreTrainedModel",
+    "FlaxWhisperForAudioClassification",
+]
+             [`~utils.ModelOutput`] types are:
+
+                    - [`~generation.TFGreedySearchDecoderOnlyOutput`],
+                    - [`~generation.TFSampleDecoderOnlyOutput`],
+                    - [`~generation.TFBeamSearchDecoderOnlyOutput`],
+                    - [`~generation.TFBeamSampleDecoderOnlyOutput`]
+
+                If the model is an encoder-decoder model (`model.config.is_encoder_decoder=True`), the possible
+                [`~utils.ModelOutput`] types are:
+
+                    - [`~generation.TFGreedySearchEncoderDecoderOutput`],
+                    - [`~generation.TFSampleEncoderDecoderOutput`],
+                    - [`~generation.TFBeamSearchEncoderDecoderOutput`],
+                    - [`~generation.TFBeamSampleEncoderDecoderOutput`]
+
+        """
+        if generation_config is None:
+            generation_config = self.generation_config
+
+        if return_timestamps is not None:
+            if not hasattr(generation_config, "no_timestamps_token_id"):
+                raise ValueError(
+                    "You are trying to return timestamps, but the generation config is not properly set. "
+                    "Make sure to initialize the generation config with the correct attributes that are needed such as `no_timestamps_token_id`. "
+                    "For more details on how to generate the approtiate config, refer to https://github.com/huggingface/transformers/issues/21878#issuecomment-1451902363"
+                )
+
+            generation_config.return_timestamps = return_timestamps
+        else:
+            generation_config.return_timestamps = False
+
+        if language is not None:
+            language = language.lower()
+            generation_config.language = language
+        if task is not None:
+            generation_config.task = task
+
+        forced_decoder_ids = None
+
+        # Legacy code for backward compatibility
+        if hasattr(self.config, "forced_decoder_ids") and self.config.forced_decoder_ids is not None:
+            forced_decoder_ids = self.config.forced_decoder_ids
+        elif (
+            hasattr(self.generation_config, "forced_decoder_ids")
+            and self.generation_config.forced_decoder_ids is not None
+        ):
+            forced_decoder_ids = self.generation_config.forced_decoder_ids
+        else:
+            forced_decoder_ids = kwargs.get("forced_decoder_ids", None)
+
+        if task is not None or language is not None or (forced_decoder_ids is None and prompt_ids is not None):
+            forced_decoder_ids = []
+            if hasattr(generation_config, "language"):
+                if generation_config.language in generation_config.lang_to_id.keys():
+                    language_token = generation_config.language
+                elif generation_config.language in TO_LANGUAGE_CODE.keys():
+                    language_token = f"<|{TO_LANGUAGE_CODE[generation_config.language]}|>"
+                elif generation_config.language in TO_LANGUAGE_CODE.values():
+                    language_token = f"<|{generation_config.language}|>"
+                else:
+                    is_language_code = len(generation_config.language) == 2
+                    raise ValueError(
+                        f"Unsupported language: {generation_config.language}. Language should be one of:"
+                        f" {list(TO_LANGUAGE_CODE.values()) if is_language_code else list(TO_LANGUAGE_CODE.keys())}."
+                    )
+                if language_token not in generation_config.lang_to_id:
+                    raise ValueError(
+                        f"{language_token} is not supported by this specific model as it is not in the `generation_config.lang_to_id`."
+                        "(You should just add it to the generation config)"
+                    )
+                forced_decoder_ids.append((1, generation_config.lang_to_id[language_token]))
+            else:
+                forced_decoder_ids.append((1, None))  # automatically detect the language
+
+            if hasattr(generation_config, "task"):
+                if generation_config.task in TASK_IDS:
+                    forced_decoder_ids.append((2, generation_config.task_to_id[generation_config.task]))
+                else:
+                    raise ValueError(
+                        f"The `{generation_config.task}`task is not supported. The task should be one of `{TASK_IDS}`"
+                    )
+            elif hasattr(generation_config, "task_to_id"):
+                forced_decoder_ids.append((2, generation_config.task_to_id["transcribe"]))  # defaults to transcribe
+            if hasattr(generation_config, "no_timestamps_token_id") and not generation_config.return_timestamps:
+                idx = forced_decoder_ids[-1][0] + 1 if forced_decoder_ids else 1
+                forced_decoder_ids.append((idx, generation_config.no_timestamps_token_id))
+
+        if forced_decoder_ids is not None:
+            generation_config.forced_decoder_ids = forced_decoder_ids
+
+        if prompt_ids is not None:
+            if kwargs.get("decoder_start_token_id") is not None:
+                raise ValueError(
+                    "When specifying `prompt_ids`, you cannot also specify `decoder_start_token_id` as it gets overwritten."
+                )
+            prompt_ids = prompt_ids.tolist()
+            decoder_start_token_id, *text_prompt_ids = prompt_ids
+            # Slicing the text prompt ids in a manner consistent with the OpenAI implementation
+            # to accommodate context space for the prefix (see https://github.com/openai/whisper/blob/c09a7ae299c4c34c5839a76380ae407e7d785914/whisper/decoding.py#L599)
+            text_prompt_ids = text_prompt_ids[-self.config.max_length // 2 - 1 :]
+            # Set the decoder_start_token_id to <|startofprev|>
+            kwargs.update({"decoder_start_token_id": decoder_start_token_id})
+
+            # Update the max generation length to include the prompt
+            specified_max_length = kwargs.pop("max_new_tokens", None) or kwargs.pop("max_length", None)
+            default_max_length = generation_config.max_new_tokens or generation_config.max_length
+            non_prompt_max_length = specified_max_length or default_max_length
+            kwargs["max_new_tokens"] = non_prompt_max_length + len(text_prompt_ids)
+
+            # Reformat the forced_decoder_ids to incorporate the prompt
+            non_prompt_forced_decoder_ids = (
+                kwargs.pop("forced_decoder_ids", None) or generation_config.forced_decoder_ids
+            )
+            forced_decoder_ids = [
+                *text_prompt_ids,
+                generation_config.decoder_start_token_id,
+                *[token for _rank, token in non_prompt_forced_decoder_ids],
+            ]
+            forced_decoder_ids = [(rank + 1, token) for rank, token in enumerate(forced_decoder_ids)]
+            generation_config.forced_decoder_ids = forced_decoder_ids
+
+        # TODO: Implement `WhisperTimeStampLogitsProcessor`.
+        if generation_config.return_timestamps:
+            # logits_processor = [TFWhisperTimeStampLogitsProcessor(generation_config)]
+            raise ValueError("`TFWhisperForConditionalGeneration` doesn't support returning the timestamps yet.")
+
+        if return_token_timestamps:
+            kwargs["output_attentions"] = True
+            kwargs["return_dict_in_generate"] = True
+
+            if getattr(generation_config, "task", None) == "translate":
+                logger.warning("Token-level timestamps may not be reliable for task 'translate'.")
+            if not hasattr(generation_config, "alignment_heads"):
+                raise ValueError(
+                    "Model generation config has no `alignment_heads`, token-level timestamps not available. "
+                    "See https://gist.github.com/hollance/42e32852f24243b748ae6bc1f985b13a on how to add this property to the generation config."
+                )
+
+        outputs = super().generate(
+            inputs,
+            generation_config,
+            logits_processor,
+            **kwargs,
+        )
+
+        if return_token_timestamps and hasattr(generation_config, "alignment_heads"):
+            outputs["token_timestamps"] = self._extract_token_timestamps(outputs, generation_config.alignment_heads)
+
+        return outputs
+
+    def serving_output(self, output):
+        pkv = tf.tuple(output.past_key_values)[1] if self.config.use_cache else None
+        dec_hs = tf.convert_to_tensor(output.decoder_hidden_states) if self.config.output_hidden_states else None
+        dec_attns = tf.convert_to_tensor(output.decoder_attentions) if self.config.output_attentions else None
+        cross_attns = tf.convert_to_tensor(output.cross_attentions) if self.config.output_attentions else None
+        enc_hs = tf.convert_to_tensor(output.encoder_hidden_states) if self.config.output_hidden_states else None
+        enc_attns = tf.convert_to_tensor(output.encoder_attentions) if self.config.output_attentions else None
+
+        return TFSeq2SeqLMOutput(
+            logits=output.logits,
+            past_key_values=pkv,
+            decoder_hidden_states=dec_hs,
+            decoder_attentions=dec_attns,
+            cross_attentions=cross_attns,
+            encoder_last_hidden_state=output.encoder_last_hidden_state,
+            encoder_hidden_states=enc_hs,
+            encoder_attentions=enc_attns,
+        )
+
+    def prepare_inputs_for_generation(
+        self,
+        decoder_input_ids,
+        past_key_values=None,
+        use_cache=None,
+        encoder_outputs=None,
+        attention_mask=None,
+        decoder_attention_mask=None,
+        **kwargs,
+    ):
+        # cut decoder_input_ids if past is used
+        if past_key_values is not None:
+            decoder_input_ids = decoder_input_ids[:, -1:]
+
+        if decoder_attention_mask is not None:  # xla
+            decoder_position_ids = tf.math.cumsum(decoder_attention_mask, axis=-1, exclusive=True)[:, -1:]
+        elif past_key_values is not None:  # no xla + past
+            decoder_position_ids = past_key_values[0][0].shape[2]
+        else:  # no xla + no past
+            decoder_position_ids = tf.range(decoder_input_ids.shape[1])
+        decoder_position_ids = tf.broadcast_to(decoder_position_ids, decoder_input_ids.shape)
+
+        return {
+            "input_features": None,  # Needs to be passed to make Keras.layer.__call__ happy
+            "encoder_outputs": encoder_outputs,
+            "past_key_values": past_key_values,
+            "decoder_input_ids": decoder_input_ids,
+            "use_cache": use_cache,
+            "decoder_attention_mask": decoder_attention_mask,
+            "decoder_position_ids": decoder_position_ids,
+        }
+
+    def build(self, input_shape=None):
+        if self.built:
+            return
+        self.built = True
+        if getattr(self, "model", None) is not None:
+            with tf.name_scope(self.model.name):
+                self.model.build(None)
+
+
+__all__ = ["TFWhisperForConditionalGeneration", "TFWhisperModel", "TFWhisperPreTrainedModel"]
+   40 [        U40 UD6D6$ )zÈConstructs a ResNet-RS-152 model.
+Paper: Revisiting ResNets - https://arxiv.org/abs/2103.07579
+Pretrained weights from https://github.com/tensorflow/tpu/tree/bee9c4f6/models/official/resnet/resnet_rs
+rT   rŸ   rC  r´  rÍ   rà   TrŞ  rE  Úresnetrs152rG  rH  s       r,   rM  rM  -  rK  r.   c                 óŠ   • [        [        S5      SS9n[        [        SSSSS[        US9S	9n[	        S
+U 40 [        U40 UD6D6$ )zÈConstructs a ResNet-RS-200 model.
+Paper: Revisiting ResNets - https://arxiv.org/abs/2103.07579
+Pretrained weights from https://github.com/tensorflow/tpu/tree/bee9c4f6/models/official/resnet/resnet_rs
+rT   rŸ   rC  r¾  rÍ   rà   TrŞ  rE  Úresnetrs200rG  rH  s       r,   rO  rO  :  óS   € ô œ $›°$Ñ7€JÜÜ ¸BÈ&ĞdhØ¤4°:Ñ#>ñ@€Jô ˜-¨ÑR´t¸JÑ7QÈ&Ñ7QÑRĞRr.   c                 óŠ   • [        [        S5      SS9n[        [        SSSSS[        US9S	9n[	        S
+U 40 [        U40 UD6D6$ )zÈConstructs a ResNet-RS-270 model.
+Paper: Revisiting ResNets - https://arxiv.org/abs/2103.07579
+Pretrained weights from https://github.com/tensorflow/tpu/tree/bee9c4f6/models/official/resnet/resnet_rs
+rT   rŸ   rC  )r   é   é5   r   rÍ   rà   TrŞ  rE  Úresnetrs270rG  rH  s       r,   rT  rT  G  rP  r.   c                 óŠ   • [        [        S5      SS9n[        [        SSSSS[        US9S	9n[	        S
+U 40 [        U40 UD6D6$ )zÈConstructs a ResNet-RS-350 model.
+Paper: Revisiting ResNets - https://arxiv.org/abs/2103.07579
+Pretrained weights from https://github.com/tensorflow/tpu/tree/bee9c4f6/models/official/resnet/resnet_rs
+rT   rŸ   rC  )r   rµ  éH   r   rÍ   rà   TrŞ  rE  Úresnetrs350rG  rH  s       r,   rW  rW  U  rP  r.   c                 óŠ   • [        [        S5      SS9n[        [        SSSSS[        US9S	9n[	        S
+U 40 [        U40 UD6D6$ )zÇConstructs a ResNet-RS-420 model
+Paper: Revisiting ResNets - https://arxiv.org/abs/2103.07579
+Pretrained weights from https://github.com/tensorflow/tpu/tree/bee9c4f6/models/official/resnet/resnet_rs
+rT   rŸ   rC  )r   é,   éW   r   rÍ   rà   TrŞ  rE  Úresnetrs420rG  rH  s       r,   r[  r[  b  rP  r.   c           	      ót   • [        [        [        [        [        /SSSSSS9n[        SU 40 [        U40 UD6D6$ )z)Constructs a tiny ResNet test model.
+    r|  rß   rà   T)rÍ   rõ  rõ  é`   )rÒ   rÓ   r×   rØ   r¨   rF   Útest_resnet)rµ   r"   r#   rF  r  s      r,   r^  r^  o  sE   € ô Üœ:¤z´:Ğ>À|Ø °$ĞAQñS€Jô ˜-¨ÑR´t¸JÑ7QÈ&Ñ7QÑRĞRr.   Útv_resnet34Útv_resnet50Útv_resnet101Útv_resnet152Útv_resnext50_32x4dÚig_resnext101_32x8dÚig_resnext101_32x16dÚig_resnext101_32x32dÚig_resnext101_32x48dÚssl_resnet18Ússl_resnet50Ússl_resnext50_32x4dÚssl_resnext101_32x4dÚssl_resnext101_32x8dÚssl_resnext101_32x16dÚswsl_resnet18Úswsl_resnet50Úswsl_resnext50_32x4dÚswsl_resnext101_32x4dÚswsl_resnext101_32x8dÚswsl_resnext101_32x16dÚgluon_resnet18_v1bÚgluon_resnet34_v1bÚgluon_resnet50_v1bÚgluon_resnet101_v1bÚgluon_resnet152_v1bÚgluon_resnet50_v1cÚgluon_resnet101_v1cÚgluon_resnet152_v1cÚgluon_resnet50_v1dÚgluon_resnet101_v1dÚgluon_resnet152_v1dÚgluon_resnet50_v1sÚgluon_resnet101_v1sr  )	Úgluon_resnet152_v1sÚgluon_resnext50_32x4dÚgluon_resnext101_32x4dÚgluon_resnext101_64x4dÚgluon_seresnext50_32x4dÚgluon_seresnext101_32x4dÚgluon_seresnext101_64x4dÚgluon_senet154Úseresnext26tn_32x4d)r   )r   r   NN)r­   )r   rÍ   r   Fr­   r­   r?  )rÏ   )”rs   r‚   Ú	functoolsr   Útypingr   r   r   r   r   r	   r
+   rx   Útorch.nnrK   Útorch.nn.functionalÚ
+functionalr8  Ú	timm.datar   r   Útimm.layersr   r   r   r   r   r   r   r   r   r   r   r   Ú_builderr   Ú	_featuresr   Ú_manipulater   Ú	_registryr   r   r    Ú__all__rv   r-   rw   r"   r#   r’   r›   r:  r£   rA  r@  rÊ   r!   rF  rU  rY  rb  rf  rk  rm  Údefault_cfgsr  r…  rŠ  r  r‘  r“  r•  r—  r™  r›  r  r¡  r£  r¥  r©  r¬  r¯  r²  r¶  r¸  rº  r¼  rÀ  rÂ  rÅ  rÇ  rÊ  rÍ  rÏ  rÑ  rÔ  rÖ  rÙ  rÛ  rà  râ  rä  rç  rê  rì  rî  rğ  rö  rù  rü  rÿ  r  r  r  r  r  r  r  r  r  r  r  r  r  r   r"  r$  r'  r*  r.  r0  r2  r4  r7  r9  r;  r?  rA  rF  rJ  rM  rO  rT  rW  r[  r^  ro   r*   r.   r,   Ú<module>r—     s&  ğñó İ ß @× @Ñ @ã İ ß Ğ ç A÷U÷ U÷ Uó Uå *İ +İ 'ß YÑ Yâ
+0€ò˜Sğ ¨#ğ ¸ğ ÀSõ ô
+d—‘ô dôNj—‘ô jğb ØØ(,Ø04òØğàğğ ğğ ğ	ğ
+ ğğ ! ™ğğ ˜T "§)¡)™_Ñ-ğğ ‡YYõğ2 ØØ(,Ø04òØğàğğ ğğ ğ	ğ
+ ğğ ! ™ğğ ˜T "§)¡)™_Ñ-ğğ ‡YYõò0j˜5ğ j¨$¨x¸Ñ/@Ñ*Aõ jğ( ØØ !ØØ!#Ø "òQ Ø˜˜t JÑ/°°jÑ1AĞAÑBÀCĞGÑHğQ à˜˜S˜‘/ğQ ğ ˜S #˜X‘ğQ ğ ğ	Q ğ
+ ğQ ğ ğQ ğ ğQ ğ ğQ ğ ğQ ğ ğQ ğ ˆ4c˜2Ÿ9™9nÑ%Ñ&¨¨T°#°s°(©^Ñ(<Ğ<Ñ=õQ ôhPˆRY‰Yô Pòf
+G˜Cğ G¨Tğ GÈõ Gò	ˆcğ 	 T¨#¨s¨(¡^õ 	òIˆsğ I d¨3°¨8¡nõ Iò
+ğ  t¨C°¨H¡~õ òˆsğ  d¨3°¨8¡nõ òğ  t¨C°¨H¡~õ òˆsğ  d¨3°¨8¡nõ ñ %ğ s	&à™Øğ AØ ¨FÀ$ĞXeØñ	ğs	&ğ ™Øğ AØ ¨FÀ$ĞXeØñ	ğs	&ğ ™ØØñAğs	&ğ ™ØØñAğs	&ğ$ ™ØØñAğ%s	&ğ* ™&ØØyØñğ+s	&ğ2 $¡UØØ /¸CÈIñ&Wğ3s	&ğ8 ™ØØñAğ9s	&ğ> ™ØØñAğ?s	&ğD ™ØØØñğEs	&ğL ™ØØtñvğMs	&ğR #¡EØØ /¸Cñ%AğSs	&ğX ™&ØØyØñğYs	&ğ` ™ØØtñvğas	&ğf ™ØØuØñğgs	&ğn ™&Øğ CØ¨À&Ø }ÀCñ	Iğos	&ğx ™ØØ}ññys	&ğ~ ™Øğ DØ ¨F¸SĞR_Ğorñtğs	&ğF ™ØØñAğGs	&ğL ™ØØñAğMs	&ğR ™ØØ~ñ@ğSs	&ğX ™ØØ~ñ@ğYs	&ğ^ ™ØØ}ñğ_s	&ğd ™ØØ}ñğes	&ğj ‘uØØ|ñ~ğks	&ğp ™ØØzñ|ğqs	&ğv ™ØØyñ{ğws	&ğ| ™ØØyñ{ğ}s	&ğB ™ØØyñ{ğCs	&ğH ™&ØØyØñğIs	&ğP $¡UØØ /Ø }ÀCØñ	&ğQs	&ğZ ™Øğ AØñğ[s	&ğb ™Øğ AØñğcs	&ğj ™Øğ AØñòks	&ğr ™6¨YÑ7ğss	&ğt ™%ØØ}ñğus	&ğz ™Øğ AñBğ{s	&ğ@ ™Øğ AñBğAs	&ğF ™Øğ AñBğGs	&ğL ™6ØØzØ¨À&ĞSWØ¨=ñ	:ğMs	&ğV ™%ØØ}ñğWs	&ğ\ ™Øğ AñBğ]s	&ğb ™Øğ AñBğcs	&ğh ™Øğ AñBğis	&ğn ™6ØØzØ¨À&ĞSWØ¨=ñ	:ğos	&ğx ™6›8ğys	&ğz ™6ØØzØ¨À&ĞSWØ¨=ñ	:ğ{s	&ğD  ¡ØØ~ñ"@ğEs	&ğN ™ØØGØĞ+NñPğOs	&ğV ™ØØGØĞ+NñPğWs	&ğ^ ™ØØGØĞ+NñPò_s	&ğf ™ØØGØ ¨FÀMĞafØĞ+Nñ	Pğgs	&ğp ™ØØHØĞ+NñPğqs	&ğx ™$ØØHØ ¨FÀMĞafØĞ+Nñ	Pğys	&ğB ™ØØHØĞ+NñPğCs	&ğJ ™$ØØHØ ¨FÀMĞafØĞ+Nñ	PğKs	&ğT ™tØØNØĞ+Nñ PğUs	&ğ\ ¡ØØNØ ¨FÀMĞafØĞ+Nñ	!Pğ]s	&ğf ¡ØØOØĞ+Nñ!Pğgs	&ğn  ¡ØØOØ ¨FÀMĞafØĞ+Nñ	"Pğos	&ğ| ™FØğ AØñğ}s	&ğH ¡Øğ Dñ!EğIs	&ğN ™uØğ Gñ HğOs	&ğT ™uØğ Gñ HğUs	&ğZ ™vØğ Gñ Hğ[s	&ğ` ™vØğ Añ Bğas	&ğf ¡ØØ|Øñ!ğgs	&ğn !¡&£(òos	&ğp ¡Øğ Cñ!Dğqs	&ğz ™tØØNØĞ+Nñ Pğ{s	&ğB ¡ØØOØĞ+Nñ!PğCs	&ğJ ¡ØØOØĞ+Nñ!PğKs	&ğR ¡ØØNØ ¨FÀMĞafØĞ+Nñ	!PğSs	&ğ\  ¡ØØOØ ¨FÀMĞafØĞ+Nñ	"Pğ]s	&ğn +©DØØQØĞ+[ñ-]ğos	&ğv ,©TØØRØĞ+[ñ.]ğws	&ğ~ ,©TØØRØĞ+[ñ.]ğs	&ğF	 ,©TØØRØĞ+[ñ.]ğG	s	&ğT	 '©ØØrØĞ+rñ*tğU	s	&ğ\	 '©ØØrØĞ+rñ*tğ]	s	&ğd	 .©tØØxØĞ+rñ0tğe	s	&ğl	 /±ØØyØĞ+rñ1tğm	s	&ğt	 /±ØØyØĞ+rñ1tğu	s	&ğ|	 0±ØØzØĞ+rñ2tğ}	s	&ğJ
+ $¡TØØyØĞ+rñ&tòK
+s	&ğR
+ $¡TØØyØĞ+rñ&tğS
+s	&ğZ
+ +©DØØØĞ+rñ-tğ[
+s	&ğb
+ ,©TØñ AØĞ+rñ.tğc
+s	&ñj
+ ,©TØñ AØĞ+rñ.tğk
+s	&ñr
+ -©dØñ BØĞ+rñ/tğs
+s	&ñ~
+ ™VØÙ|Ø¨À&Ø¨Mò	;ğ
+s	&ñH ¡ØÙzØ¨Mò!;ğIs	&ñP ™eØÙxØ¨DÀ-òQğQs	&ñX $¡UØÙzØ¨DÀ-ò&QğYs	&ñ` ™UØÙ|Ø¨À&Ø¨Mò	;ğas	&ñj ™EØñ DØñğks	&ñr ™EØñ DØñğss	&ñz ™FØñ DØñğ{s	&ñB ™uØÙyØ¨DÀ-ò QğCs	&ñJ %¡eØÙ{Ø¨DÀ-ò'QğKs	&ñR ™vØ¨ÀĞQWò YğSs	&ñV ™fØñ BØ¨Á(ĞUYØ©=ñ	:òWs	&ñd $¡U°iÑ%@ğes	&ñf $¡U°iÑ%@ğgs	&ñl ™F›Hğms	&ñn ™F›Hğos	&ñp ™%Øñ BØñğqs	&ñx ™%Øñ BØñğys	&ñ@ ™&Øñ BØñğAs	&ñH ™6ØÙ}ñğIs	&ñN ™VØñğOs	&ñR ™V›XğSs	&ñT ™V›XğUs	&ñV ™VØÙ|Ø¨À&ĞSWØ¨=ñ	ğWs	&ñb ™fØ¨À&òJğcs	&ñf ™fØ¨À&òJğgs	&ñn !¡&ØÙ~Øñ#ğos	&ñv !¡&ØÙØñ#ğws	&ñ~ "¡6Øñ Cñ$Dòs	&ñD #¡F£HğEs	&ñF !¡%Øñ Fñ#GğGs	&ñL "¡5Øñ GØñ$ğMs	&ñX #¡FØØ t¸3ò%@ğYs	&ñ^ $¡VØØ t¸3ò&@ğ_s	&ñd 1±&ØØ -¹6ĞS`ĞpsØò3ğes	&ñl -©fØØ¨Cò/1ğms	&ñr 1±$ØÙ¨IÁÑVcĞnqò3sğss	&ñx %¡dØÙ©¸yØ -¹8ÑUbĞruò'wğys	&ñB ™FØÙ i¸$ÈcòSğCs	&ñH ™6ØÙ i¸$ÈcòSğIs	&ñN ™VØÙ i¸$ÈcòSğOs	&ñT %¡fØÙ i¸$Ècò'SğUs	&ñ\ ™f›hğ]s	&ñ^ ™FØÙxñzğ_s	&ñd ™v°Ñ;ğes	&ñf ¡°)Ñ <ògs	&ñh ™V¨yÑ9ğis	&ñj ™5ØÙ~ñ@ğks	&ñr ™v°Ñ;ğss	&ñt $¡UØñ IØñ&ğus	&ñ@ ™$ØÙ}Ù ©F¹TĞS`Ù¨Iò	7ğAs	&ñJ ™4Øñ DÙ ¨F¸TĞS`Ù¨Iò	7ğKs	&ñT ™4Øñ DØ ¨F¸SĞR_Ù¨Iò	7ğUs	&ñ^ ™4ØÙ}Ø ¨F¸SĞR_Ù¨Iò	7ğ_s	&ñh ™4ØÙ~Ø ¨F¸SÑR_Ù¨Iò	7ğis	&ñr ™4Øñ DØ ©F¸SÑR_Ù¨Iò	7ğss	&ñ| ™4ØÙ~Ø ©H¸sÑTaÙ¨Iò	7ğ}s	&ñJ ™5Øñ AñBğKs	&ñP ™5Øñ AñBğQs	&ñV ™5Øñ AñBğWs	&ñ\ ™EØñ BñCğ]s	&ñb ™EØñ BñCğcs	&ñh ™EØñ AØñòis	&ñp ™UØñ BØñğqs	&ñx ™UØñ BØñğys	&ñ@ ™EØñ AØñğAs	&ñH ™UØñ BØñğIs	&ñP ™UØñ BØñğQs	&ñX ™EØñ AØñğYs	&ñ` ™UØñ BØñğas	&ñh ™UØñ BØñğis	&ñp !¡%Øñ Dñ#Eğqs	&ñv "¡5Øñ Eñ$Fğws	&ñ| "¡5Øñ Eñ$Fğ}s	&ñB #¡EØñ Fñ%GğCs	&ñH $¡UØñ Gñ&HğIs	&ñN $¡UØñ Gñ&HğOs	&ñT ™5ØÙ|ØñğUs	&ñ^ ™TØØ /¸DÙ ©F¸yòJñ_s	&ó s	€ğl òQ˜$ğ Q°Võ Qó ğQğ òQ˜$ğ Q°Võ Qó ğQğ òP˜ğ P°Fõ Pó ğPğ òQ˜$ğ Q°Võ Qó ğQğ òP˜ğ P°Fõ Pó ğPğ òQ˜$ğ Q°Võ Qó ğQğ òP˜ğ P°Fõ Pó ğPğ òQ˜$ğ Q°Võ Qó ğQğ òQ˜$ğ Q°Võ Qó ğQğ òP˜ğ P°Fõ Pó ğPğ òQ˜$ğ Q°Võ Qó ğQğ òQ˜$ğ Q°Võ Qó ğQğ òQ˜$ğ Q°Võ Qó ğQğ òQ˜$ğ Q°Võ Qó ğQğ òQ˜$ğ Q°Võ Qó ğQğ òR˜4ğ R°fõ Ró ğRğ òR˜4ğ R°fõ Ró ğRğ òR˜4ğ R°fõ Ró ğRğ òQ˜$ğ Q°Võ Qó ğQğ òR˜4ğ R°fõ Ró ğRğ òR˜4ğ R°fõ Ró ğRğ òR˜4ğ R°fõ Ró ğRğ òQ˜$ğ Q°Võ Qó ğQğ òR˜4ğ R°fõ Ró ğRğ òW ğ W¸6õ Wó ğWğ òX ğ X¸Fõ Xó ğXğ òS˜Dğ S°võ Só ğSğ òW ğ W¸6õ Wó ğWğ òX ğ X¸Fõ Xó ğXğ òX ğ X¸Fõ Xó ğXğ òX ğ X¸Fõ Xó ğXğ òY $ğ Y¸Võ Yó ğYğ òY $ğ Y¸Võ Yó ğYğ òX ğ X¸Fõ Xó ğXğ òT˜Tğ T¸õ Tó ğTğ òT˜Tğ T¸õ Tó ğTğ òh Dğ h¸võ hó ğhğ òT˜Tğ T¸õ Tó ğTğ òV˜tğ V¸&õ Vó ğVğ òU˜dğ U¸õ Uó ğUğ òi Tğ iÀõ ió ğiğ òU˜dğ U¸õ Uó ğUğ òU˜dğ U¸õ Uó ğUğ ò[ Dğ [¸võ [ó ğ[ğ ò[ Dğ [¸võ [ó ğ[ğ òR˜4ğ R°fõ Ró ğRğ
+ òR˜4ğ R°fõ Ró ğRğ
+ òR˜4ğ R°fõ Ró ğRğ
+ òS˜Dğ S°võ Só ğSğ òS˜Dğ S°võ Só ğSğ
+ òS˜Dğ S°võ Só ğSğ
+ òT˜Tğ T¸õ Tó ğTğ òT˜Tğ T¸õ Tó ğTğ òT˜Tğ T¸õ Tó ğTğ òZ 4ğ Z¸fõ Zó ğZğ òZ 4ğ Z¸fõ Zó ğZğ òY $ğ Y¸Võ Yó ğYğ òZ 4ğ Z¸fõ Zó ğZğ òZ 4ğ Z¸fõ Zó ğZğ ò[ Dğ [¸võ [ó ğ[ğ òZ 4ğ Z¸fõ Zó ğZğ òP˜ğ P°Fõ Pó ğPğ òT˜Tğ T¸õ Tó ğTğ òT˜Tğ T¸õ Tó ğTğ òU˜dğ U¸õ Uó ğUğ òV˜tğ V¸&õ Vó ğVğ òS˜Dğ S°võ Só ğSğ òR˜4ğ R°fõ Ró ğRğ òS˜Dğ S°võ Só ğSğ òT˜Tğ T¸õ Tó ğTğ òU˜dğ U¸õ Uó ğUğ ò] dğ ]Àõ ]ó ğ]ğ ò] dõ ]ó ğ]ğ ò	R˜4ğ 	R°fõ 	Ró ğ	Rğ ò	S˜Dğ 	S°võ 	Só ğ	Sğ ò	S˜Dğ 	S°võ 	Só ğ	Sğ ò	S˜Dğ 	S°võ 	Só ğ	Sğ ò	S˜Dğ 	S°võ 	Só ğ	Sğ ò	S˜Dğ 	S°võ 	Só ğ	Sğ ò	S˜Dğ 	S°võ 	Só ğ	Sğ òS˜Dğ S°võ Só ğSñ ˜Hğ ,'ÙĞ%ğ,'áĞ%ğ,'ñ Ğ'ğ,'ñ Ğ'ğ	,'ñ
+ Ğ4ğ,'ñ ĞAğ,'ñ ĞBğ,'ñ ĞBğ,'ñ ĞBğ,'ñ Ğ6ğ,'ñ Ğ6ğ,'ñ ĞDğ,'ñ ĞFğ,'ñ ĞFğ,'ñ ĞHğ,'ñ  Ğ4ğ!,'ñ" Ğ4ñ#,'ñ$ ĞBğ%,'ñ& ĞDğ','ñ( ÑDğ),'ñ* ÑFğ+,'ñ, Ñ/ğ-,'ñ. Ñ/ğ/,'ñ0 Ñ/ğ1,'ñ2 Ñ1ğ3,'ñ4 Ñ1ğ5,'ñ6 Ñ0ğ7,'ñ8 Ñ2ğ9,'ñ: Ñ2ğ;,'ñ< Ñ0ğ=,'ñ> Ñ2ğ?,'ñ@ Ñ2ğA,'ñB Ñ0ğC,'ñD Ñ2ñE,'ñF 3Ù9Ù;Ù;Ù=Ù ?Ù ?Ù+Ù/óW,'õ ,r.      d   t   y   p   e   )   .   m   i   n   
+                                                   c   a   u   s   a   l   _   m   a   s   k       =       t   o   r   c   h   .   f   u   l   l   (   
+                                                                   (   s   e   q   u   e   n   c   e   _   l   e   n   g   t   h   ,       t   a   r   g   e   t   _   l   e   n   g   t   h   )   ,       f   i   l   l   _   v   a   l   u   e   =   m   i   n   _   d   t   y   p   e   ,       d   t   y   p   e   =   d   t   y   p   e   ,       d   e   v   i   c   e   =   c   a   c   h   e   _   p   o   s   i   t   i   o   n   .   d   e   v   i   c   e   
+                                                   )   
+                                                   i   f       s   e   q   u   e   n   c   e   _   l   e   n   g   t   h       !   =       1   :   
+                                                                   c   a   u   s   a   l   _   m   a   s   k       =       t   o   r   c   h   .   t   r   i   u   (   c   a   u   s   a   l   _   m   a   s   k   ,       d   i   a   g   o   n   a   l   =   1   )   
+                                                   c   a   u   s   a   l   _   m   a   s   k       *   =       t   o   r   c   h   .   a   r   a   n   g   e   (   t   a   r   g   e   t   _   l   e   n   g   t   h   ,       d   e   v   i   c   e   =   c   a   c   h   e   _   p   o   s   i   t   i   o   n   .   d   e   v   i   c   e   )       >       c   a   c   h   e   _   p   o   s   i   t   i   o   n   .   r   e   s   h   a   p   e   (   -   1   ,       1   )   
+                                                   c   a   u   s   a   l   _   m   a   s   k       =       c   a   u   s   a   l   _   m   a   s   k   [   N   o   n   e   ,       N   o   n   e   ,       :   ,       :   ]   .   e   x   p   a   n   d   (   b   a   t   c   h   _   s   i   z   e   ,       1   ,       -   1   ,       -   1   )   
+                                                   i   f       a   t   t   e   n   t   i   o   n   _   m   a   s   k       i   s       n   o   t       N   o   n   e   :   
+                                                                   c   a   u   s   a   l   _   m   a   s   k       =       c   a   u   s   a   l   _   m   a   s   k   .   c   l   o   n   e   (   )           #       c   o   p   y       t   o       c   o   n   t   i   g   u   o   u   s       m   e   m   o   r   y       f   o   r       i   n   -   p   l   a   c   e       e   d   i   t   
+                                                                   m   a   s   k   _   l   e   n   g   t   h       =       a   t   t   e   n   t   i   o   n   _   m   a   s   k   .   s   h   a   p   e   [   -   1   ]   
+                                                                   p   a   d   d   i   n   g   _   m   a   s   k       =       c   a   u   s   a   l   _   m   a   s   k   [   :   ,       :   ,       :   ,       :   m   a   s   k   _   l   e   n   g   t   h   ]       +       a   t   t   e   n   t   i   o   n   _   m   a   s   k   [   :   ,       N   o   n   e   ,       N   o   n   e   ,       :   ]   .   t   o   (   
+                                                                                   c   a   u   s   a   l   _   m   a   s   k   .   d   e   v   i   c   e   
+                                                                   )   
+                                                                   p   a   d   d   i   n   g   _   m   a   s   k       =       p   a   d   d   i   n   g   _   m   a   s   k       =   =       0   
+                                                                   c   a   u   s   a   l   _   m   a   s   k   [   :   ,       :   ,       :   ,       :   m   a   s   k   _   l   e   n   g   t   h   ]       =       c   a   u   s   a   l   _   m   a   s   k   [   :   ,       :   ,       :   ,       :   m   a   s   k   _   l   e   n   g   t   h   ]   .   m   a   s   k   e   d   _   f   i   l   l   (   
+                                                                                   p   a   d   d   i   n   g   _   m   a   s   k   ,       m   i   n   _   d   t   y   p   e   
+                                                                   )   
+   
+                                   r   e   t   u   r   n       c   a   u   s   a   l   _   m   a   s   k   
+   
+   
+   c   l   a   s   s       K   w   a   r   g   s   F   o   r   C   a   u   s   a   l   L   M   (   F   l   a   s   h   A   t   t   e   n   t   i   o   n   K   w   a   r   g   s   ,       L   o   s   s   K   w   a   r   g   s   )   :       .   .   .   
+   
+   
+   @   a   u   t   o   _   d   o   c   s   t   r   i   n   g   
+   c   l   a   s   s       O   l   m   o   2   F   o   r   C   a   u   s   a   l   L   M   (   O   l   m   o   2   P   r   e   T   r   a   i   n   e   d   M   o   d   e   l   ,       G   e   n   e   r   a   t   i   o   n   M   i   x   i   n   )   :   
+                   _   t   i   e   d   _   w   e   i   g   h   t   s   _   k   e   y   s       =       [   "   l   m   _   h   e   a   d   .   w   e   i   g   h   t   "   ]   
+                   _   t   p   _   p   l   a   n       =       {   "   l   m   _   h   e   a   d   "   :       "   c   o   l   w   i   s   e   _   r   e   p   "   }   
+                   _   p   p   _   p   l   a   n       =       {   "   l   m   _   h   e   a   d   "   :       (   [   "   h   i   d   d   e   n   _   s   t   a   t   e   s   "   ]   ,       [   "   l   o   g   i   t   s   "   ]   )   }   
+   
+                   d   e   f       _   _   i   n   i   t   _   _   (   s   e   l   f   ,       c   o   n   f   i   g   )   :   
+                                   s   u   p   e   r   (   )   .   _   _   i   n   i   t   _   _   (   c   o   n   f   i   g   )   
+                                   s   e   l   f   .   m   o   d   e   l       =       O   l   m   o   2   M   o   d   e   l   (   c   o   n   f   i   g   )   
+                                   s   e   l   f   .   v   o   c   a   b   _   s   i   z   e       =       c   o   n   f   i   g   .   v   o   c   a   b   _   s   i   z   e   
+                                   s   e   l   f   .   l   m   _   h   e   a   d       =       n   n   .   L   i   n   e   a   r   (   c   o   n   f   i   g   .   h   i   d   d   e   n   _   s   i   z   e   ,       c   o   n   f   

@@ -1,0 +1,14 @@
+{
+  "known_headers": ["CONTRACT AGREEMENT", "TERMS AND CONDITIONS"],
+  "page_artifacts": [
+    "Page \\d+ of \\d+",
+    "(?i)^confidential$",
+    "(?i)^proprietary and confidential$",
+    "(?i)^confidential and proprietary$",
+    "(?i)^confidential$|^confidential$|^confidential$|confidential$",
+    "(?i)^proprietary and confidential|proprietary and confidential$",
+    "(?i)^confidential and proprietary|confidential and proprietary$"
+  ],
+  "max_header_length": 100,
+  "short_line_threshold": 40
+}
